@@ -2473,7 +2473,7 @@ function toggleHowler() {
 }
 
 class DedicatedManualEngine {
-constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, baseGain, coastDur) {
+constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, baseGain, coastDur, fallDur, peakHold) {
   this.tag = tag;
   this.targetF = targetF;
   this.lowestF = lowestF;
@@ -2483,16 +2483,86 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
   this.busGetter = busGetter;
   this.baseGain = baseGain;
   this.coastDur = coastDur;
+  this.fallDur = (typeof fallDur === "number") ? fallDur : 0.35;
+  this.peakHold = (typeof peakHold === "number") ? peakHold : 1.0;
+  this.cyclic = tag === "high";
+  this.phaseTimer = null;
+  this.holding = false;
   this.voice = null;
   this.state = "idle";
   this.timer = null;
+  this.phaseTimer = null;
+  this.holding = false;
   this._manualCoastingPending = false;
 }
+  _clearPhase() {
+    if (this.phaseTimer) { clearTimeout(this.phaseTimer); this.phaseTimer = null; }
+  }
+  _rampVoice(fromF, toF, dur) {
+    const now = ctx.currentTime;
+    this.voice.osc.frequency.cancelScheduledValues(now);
+    this.voice.osc.frequency.setValueAtTime(fromF, now);
+    this.voice.osc.frequency.linearRampToValueAtTime(toF, now + dur);
+    if (manualRumblerVoiceObj) {
+      const bv = manualRumblerVoiceObj;
+      try {
+        bv.osc.frequency.cancelScheduledValues(now);
+        bv.osc.frequency.setValueAtTime(manualBassHz(fromF), now);
+        bv.osc.frequency.linearRampToValueAtTime(manualBassHz(toF), now + dur);
+      } catch(e){}
+    } else if (isHowlerArmed) {
+      startManualDefenseRumbler(fromF, toF, dur);
+    }
+  }
+_holdPeak() {
+  if (!this.holding || !this.voice) return;
+  this.state = "holding";
+  this._clearPhase();
+  const now = this.voice.osc.context.currentTime;
+  this.voice.osc.frequency.cancelScheduledValues(now);
+  this.voice.osc.frequency.setValueAtTime(this.targetF, now);
+  if (manualRumblerVoiceObj) {
+    manualRumblerVoiceObj.osc.frequency.cancelScheduledValues(now);
+    manualRumblerVoiceObj.osc.frequency.setValueAtTime(manualBassHz(this.targetF), now);
+  }
+  this.phaseTimer = setTimeout(() => {
+    if (this.holding) this._beginFall();
+  }, this.peakHold * 1000);
+}
+_beginRise() {
+  if (!this.holding || !this.voice) return;
+  const isFirstRise = this.state === "idle";
+  this.state = "rising";
+  this._clearPhase();
+  const riseTime = isFirstRise ? this.riseTC : this.riseRepressTC;
+  this._rampVoice(this.lowestF, this.targetF, riseTime);
+  this.phaseTimer = setTimeout(() => {
+    if (this.holding) this._holdPeak();
+  }, riseTime * 1000);
+}
+_beginFall() {
+  if (!this.holding || !this.voice) return;
+  this.state = "falling";
+  this._clearPhase();
+  this._rampVoice(this.targetF, this.lowestF, this.fallDur);
+  this.phaseTimer = setTimeout(() => {
+    if (this.holding && this.cyclic) this._beginRise();
+  }, this.fallDur * 1000);
+}
+  _beginCycleRise() {
+    if (!this.holding || !this.voice) return;
+    this.state = "rising";
+    this._rampVoice(this.lowestF, this.targetF, this.riseTC);
+    this._clearPhase();
+    this.phaseTimer = setTimeout(() => this._holdPeak(), this.riseTC * 1000);
+  }
   press() {
     ensureCtx();
     const now = ctx.currentTime;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this._manualCoastingPending = false;
+    this._clearPhase();
+    this.holding = true;
     const targetBus = this.busGetter();
     if (currentMode) setSirenBusGain(0.0001, 0.02, now);
     let fromF, rampSec;
@@ -2508,11 +2578,10 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
       this.voice.gain.gain.cancelScheduledValues(now);
       this.voice.gain.gain.setTargetAtTime(this.baseGain, now, 0.02);
       this.state = "rising";
-      const curF = Math.max(this.lowestF, Math.min(this.targetF, this.voice.osc.frequency.value));
-      this.voice.osc.frequency.setValueAtTime(curF, now);
-      this.voice.osc.frequency.linearRampToValueAtTime(this.targetF, now + this.riseRepressTC);
-      fromF = curF;
+      fromF = this.cyclic ? this.lowestF : Math.max(this.lowestF, Math.min(this.targetF, this.voice.osc.frequency.value));
       rampSec = this.riseRepressTC;
+      this.voice.osc.frequency.setValueAtTime(fromF, now);
+      this.voice.osc.frequency.linearRampToValueAtTime(this.targetF, now + rampSec);
     }
     if (isHowlerArmed) {
       stopRumblerNow();
@@ -2523,12 +2592,18 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
         slideManualDefenseRumbler(fromF, this.targetF, rampSec);
       }
     }
+    if (this.cyclic) {
+      this._clearPhase();
+      this.phaseTimer = setTimeout(() => this._holdPeak(), rampSec * 1000);
+    }
     duckSirenBass();
     updateSeparationGate();
     updateUI();
   }
   release() {
     if (this.state === "idle" || !this.voice || !ctx) return;
+    this.holding = false;
+    this._clearPhase();
     releaseSirenBass();
     const now = ctx.currentTime;
     const other = (this === manualHighCtrl) ? manualLowCtrl : manualHighCtrl;
@@ -2579,7 +2654,9 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
   }
   stop() {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this._clearPhase();
     this._manualCoastingPending = false;
+    this.holding = false;
     if (this.voice) { this.voice.stop(); this.voice = null; }
     this.state = "idle";
     const other = (this === manualHighCtrl) ? manualLowCtrl : manualHighCtrl;
@@ -2590,8 +2667,8 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
   }
 }
 
-const manualHighCtrl = new DedicatedManualEngine("high", 1350, 400, 0.50, 0.40, 1.10, () => manualBusHigh, 1.07, 6.0);
-const manualLowCtrl = new DedicatedManualEngine("low", 1350, 400, 0.50, 0.40, 1.50, () => manualBusLow, 1.07, 6.0);
+const manualHighCtrl = new DedicatedManualEngine("high", 1350, 400, 0.50, 0.40, 1.10, () => manualBusHigh, 1.07, 6.0, 5.0, 1.0);
+const manualLowCtrl = new DedicatedManualEngine("low", 1350, 400, 0.50, 0.40, 1.50, () => manualBusLow, 1.07, 6.0, 0, 0);
 
 function cleanupHornVoices() {
   if (hornVoiceNodes.length > 0 && ctx) {
