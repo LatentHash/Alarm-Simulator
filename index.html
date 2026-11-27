@@ -1142,7 +1142,7 @@ body.siren-low .light-led.blue.on, body.siren-low .fs-led.blue.on {
 
   <div class="footer">
     <div class="footer-right">
-      <span class="footer-notice">数值参考 GB 8108-2014</span>
+      <span class="footer-notice">频率参考 GB 8108-2014</span>
     </div>
   </div>
 </div>
@@ -1572,6 +1572,7 @@ let activeLightMode = "auto";
 let activeToneStateList = [];
 let manualRumblerActive = false;
 let manualRumblerVoiceObj = null;
+let sirenBassDuckCount = 0;
 let sirenWave = null;
 let roadworkWave = null;
 let rebuildTimer = null;
@@ -1662,44 +1663,27 @@ function buildHornSpeakerAcoustics(inputNode, outputNode) {
 function buildHeavyMechanicalLowAcoustics(inputNode, outputNode) {
   const midBoost = ctx.createBiquadFilter();
   midBoost.type = "peaking";
-  midBoost.frequency.value = 700;
-  midBoost.Q.value = 1.2;
-  midBoost.gain.value = 3.0;
+  midBoost.frequency.value = 1000;
+  midBoost.Q.value = 1.0;
+  midBoost.gain.value = 2.5;
   const subPass = ctx.createBiquadFilter();
   subPass.type = "peaking";
   subPass.frequency.value = 120;
-  subPass.Q.value = 1.1;
-  subPass.gain.value = 1.2;
+  subPass.Q.value = 1.2;
+  subPass.gain.value = 3.5;
   const rotorChest = ctx.createBiquadFilter();
   rotorChest.type = "peaking";
-  rotorChest.frequency.value = 260;
-  rotorChest.Q.value = 1.4;
-  rotorChest.gain.value = 1.2;
-  const hp = ctx.createBiquadFilter();
-  hp.type = "highpass";
-  hp.frequency.value = 120;
-  hp.Q.value = 0.707;
-  const presence = ctx.createBiquadFilter();
-  presence.type = "peaking";
-  presence.frequency.value = 1350;
-  presence.Q.value = 1.0;
-  presence.gain.value = 3.6;
-  const air = ctx.createBiquadFilter();
-  air.type = "peaking";
-  air.frequency.value = 2600;
-  air.Q.value = 0.9;
-  air.gain.value = 2.0;
+  rotorChest.frequency.value = 240;
+  rotorChest.Q.value = 1.5;
+  rotorChest.gain.value = 2.8;
   const lp = ctx.createBiquadFilter();
   lp.type = "lowpass";
-  lp.frequency.value = 5200;
+  lp.frequency.value = 2200;
   lp.Q.value = 0.707;
   inputNode.connect(midBoost);
   midBoost.connect(subPass);
   subPass.connect(rotorChest);
-  rotorChest.connect(hp);
-  hp.connect(presence);
-  presence.connect(air);
-  air.connect(lp);
+  rotorChest.connect(lp);
   lp.connect(outputNode);
 }
 
@@ -1794,12 +1778,12 @@ function ensureCtx(){
     const hornLP = ctx.createBiquadFilter(); hornLP.type = "lowpass"; hornLP.frequency.value = 5400; hornLP.Q.value = 0.8;
     momentBus.connect(hornMid); hornMid.connect(hornHP); hornHP.connect(hornBody); hornBody.connect(hornLP); hornLP.connect(masterPreEQ);
     buildHornSpeakerAcoustics(manualBusHigh, masterPreEQ);
-    buildHeavyMechanicalLowAcoustics(manualBusLow, masterPreEQ);
+    buildHornSpeakerAcoustics(manualBusLow, masterPreEQ);
     const rVirtualBassShaper = ctx.createWaveShaper();
     const vN = 2048, vCurve = new Float32Array(vN);
     for (let i = 0; i < vN; i++) {
     const x = (i * 2) / vN - 1;
-    vCurve[i] = Math.tanh(x * 3.6) * 0.70 + Math.sin(x * 1.8) * 0.30;
+    vCurve[i] = Math.sin(x * 1.57) * 0.75 + Math.tanh(x * 3.2) * 0.25;
     }
     rVirtualBassShaper.curve = vCurve;
     const rResonanceBoost = ctx.createBiquadFilter();
@@ -1809,12 +1793,12 @@ function ensureCtx(){
     rResonanceBoost.gain.value = 7.5;
     const rHP = ctx.createBiquadFilter();
     rHP.type = "highpass";
-    rHP.frequency.value = 35;
-    rHP.Q.value = 0.707;
+    rHP.frequency.value = 45;
+    rHP.Q.value = 0.85;
     const rLP = ctx.createBiquadFilter();
     rLP.type = "lowpass";
-    rLP.frequency.value = 750;
-    rLP.Q.value = 0.85;
+    rLP.frequency.value = 650;
+    rLP.Q.value = 0.9;
     rumblerBus.connect(rumblerMasterGate);
     rumblerMasterGate.connect(rVirtualBassShaper);
     rVirtualBassShaper.connect(rResonanceBoost);
@@ -1849,11 +1833,9 @@ function ensureCtx(){
 function updateSeparationGate() {
   if (!ctx) return;
   const now = ctx.currentTime;
-  const active = isHornSeparation && (
-    hornVoiceNodes.length > 0 ||
-    manualHighCtrl.state !== "idle" ||
-    manualLowCtrl.state !== "idle"
-  );
+  const hornActive = hornVoiceNodes.length > 0;
+  const manualActive = manualHighCtrl.state !== "idle" || manualLowCtrl.state !== "idle";
+  const active = isHornSeparation && (hornActive || manualActive);
   const target = active ? 0.0001 : 1.0;
   if (sirenSepGate1 && sirenSepGate2) {
     [sirenSepGate1, sirenSepGate2].forEach(g => {
@@ -1863,9 +1845,6 @@ function updateSeparationGate() {
         g.gain.linearRampToValueAtTime(target, now + 0.02);
       } catch(e){}
     });
-  }
-  if (rumblerMasterGate && !hornRumblerVoice) {
-    rampGain(rumblerMasterGate.gain, active ? 0.0001 : 0.95, 0.02, now);
   }
 }
 
@@ -2296,6 +2275,15 @@ function startRumblerCleanUnit(cfg, t0, phaseOffset, gainVal) {
 function syncRumblerToActiveState() {
   ensureCtx();
   const now = ctx.currentTime;
+  const manualBusy = (manualHighCtrl.state !== "idle" || manualLowCtrl.state !== "idle")
+                  || manualHighCtrl._manualCoastingPending
+                  || manualLowCtrl._manualCoastingPending;
+
+  if (manualBusy) {
+    stopRumblerNow();
+    updateUI();
+    return;
+  }
   if (hornVoiceNodes.length > 0 && !isCruiseSiren(currentMode)) {
     stopRumblerNow();
     updateUI();
@@ -2315,11 +2303,7 @@ function syncRumblerToActiveState() {
     const phaseOffset = (cfg._t0 && now > cfg._t0) ? ((now - cfg._t0) % period) : 0;
     startRumblerCleanUnit(cfg, t0, phaseOffset, perGain);
   });
-  if (isHornSeparation) {
-    updateSeparationGate();
-  } else {
-    rampGain(rumblerMasterGate.gain, 0.95, 0.030, t0);
-  }
+  rampGain(rumblerMasterGate.gain, 0.95, 0.030, t0);
   updateUI();
 }
 
@@ -2346,7 +2330,32 @@ function stopRumblerNow() {
   }
 }
 
+function isHornOrManualHeld() {
+  return hornVoiceNodes.length > 0 ||
+    manualHighCtrl.state !== "idle" ||
+    manualLowCtrl.state !== "idle";
+}
+
+function duckSirenBass() {
+  if (!ctx || !isHowlerArmed) return;
+  if (!currentMode && activeToneStateList.length === 0) return;
+  sirenBassDuckCount++;
+  if (rumblerVoices.length > 0) stopRumblerNow();
+}
+
+function releaseSirenBass() {
+  if (sirenBassDuckCount > 0) sirenBassDuckCount--;
+  if (sirenBassDuckCount > 0) return;
+  if (!ctx || !isHowlerArmed) return;
+  if (currentMode || activeToneStateList.length > 0) syncRumblerToActiveState();
+}
+
+function resetSirenBassDuck() {
+  sirenBassDuckCount = 0;
+}
+
 const MANUAL_BASS_RATIO = 0.11;
+
 const MANUAL_BASS_LEVEL = 0.78;
 const MANUAL_BASS_MIN_HZ = 32;
 const MANUAL_BASS_MAX_HZ = 168;
@@ -2447,16 +2456,19 @@ function toggleHowler() {
   ensureCtx();
   isHowlerArmed = !isHowlerArmed;
   if (isHowlerArmed) {
-    if (hornVoiceNodes.length > 0 && !isCruiseSiren(currentMode) && !isHornSeparation) {
+    if (hornVoiceNodes.length > 0) {
       startHornRumbler();
     } else {
       syncRumblerToActiveState();
     }
+    if (isHornOrManualHeld()) duckSirenBass();
   } else {
     stopRumblerNow();
     stopHornRumbler();
     stopManualDefenseRumbler();
+    resetSirenBassDuck();
   }
+  updateSeparationGate();
   updateUI();
 }
 
@@ -2474,15 +2486,15 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
   this.voice = null;
   this.state = "idle";
   this.timer = null;
+  this._manualCoastingPending = false;
 }
-
-
   press() {
     ensureCtx();
     const now = ctx.currentTime;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this._manualCoastingPending = false;
     const targetBus = this.busGetter();
-    if (currentMode) setSirenBusGain(0.48, 0.02, now);
+    if (currentMode) setSirenBusGain(0.0001, 0.02, now);
     let fromF, rampSec;
     if (this.state === "idle" || !this.voice) {
       this.voice = startOscillatorVoice(targetBus, sirenWave, this.baseGain, now);
@@ -2503,19 +2515,23 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
       rampSec = this.riseRepressTC;
     }
     if (isHowlerArmed) {
-      if (!manualRumblerVoiceObj) startManualDefenseRumbler(fromF, this.targetF, rampSec);
-      else slideManualDefenseRumbler(fromF, this.targetF, rampSec);
+      stopRumblerNow();
+      if (rumblerMasterGate) rampGain(rumblerMasterGate.gain, 0.95, 0.02, now);
+      if (!manualRumblerVoiceObj) {
+        startManualDefenseRumbler(fromF, this.targetF, rampSec);
+      } else {
+        slideManualDefenseRumbler(fromF, this.targetF, rampSec);
+      }
     }
+    duckSirenBass();
     updateSeparationGate();
     updateUI();
   }
-
-
-
   release() {
     if (this.state === "idle" || !this.voice || !ctx) return;
+    releaseSirenBass();
     const now = ctx.currentTime;
-
+    const other = (this === manualHighCtrl) ? manualLowCtrl : manualHighCtrl;
     if (this.tag === "high") {
       this.stop();
       if (currentMode && ctx) {
@@ -2526,8 +2542,8 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
       updateUI();
       return;
     }
-
     this.state = "coasting";
+    this._manualCoastingPending = true;
     const curF = Math.max(this.lowestF, Math.min(this.targetF, this.voice.osc.frequency.value));
     const span = Math.max(1, this.targetF - this.lowestF);
     const ratio = Math.max(0, Math.min(1, (curF - this.lowestF) / span));
@@ -2535,7 +2551,6 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
     this.voice.osc.frequency.cancelScheduledValues(now);
     this.voice.osc.frequency.setValueAtTime(curF, now);
     this.voice.osc.frequency.linearRampToValueAtTime(this.lowestF, now + coastTime);
-
     if (manualRumblerVoiceObj) {
       const bv = manualRumblerVoiceObj;
       try {
@@ -2548,25 +2563,23 @@ constructor(tag, targetF, lowestF, riseTC, riseRepressTC, coastTC, busGetter, ba
       } catch(e){}
     }
 
-    if (currentMode && manualHighCtrl.state === "idle" && manualLowCtrl.state === "idle") {
-      if (!isMicActive && !isPaPlaybackPending) {
-        setSirenBusGain(0.90, 0.04, now + 0.05);
-      }
-    }
     this.timer = setTimeout(() => {
+      this._manualCoastingPending = false;
       this.stop();
-      if (currentMode && ctx) {
+      const otherIdle = !other || other.state === "idle";
+      const otherNoCoast = !other || !other._manualCoastingPending;
+      if (currentMode && ctx && otherIdle && otherNoCoast) {
         if (!isMicActive && !isPaPlaybackPending) {
           setSirenBusGain(0.90, 0.03);
+          rebuildActiveSirensFromPreset();
         }
       }
       updateUI();
     }, coastTime * 1000 + 150);
   }
-
-
   stop() {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this._manualCoastingPending = false;
     if (this.voice) { this.voice.stop(); this.voice = null; }
     this.state = "idle";
     const other = (this === manualHighCtrl) ? manualLowCtrl : manualHighCtrl;
@@ -2660,10 +2673,11 @@ function hornPress() {
   gain.connect(momentBus);
   src.start(t);
   hornVoiceNodes = [{ src: src, gain: gain }];
-  if (isHowlerArmed && !isCruiseSiren(currentMode) && !isHornSeparation) {
+  if (isHowlerArmed) {
     startHornRumbler();
   }
-  if (isHornSeparation) updateSeparationGate();
+  duckSirenBass();
+  updateSeparationGate();
   updateUI();
 }
 
@@ -2716,6 +2730,7 @@ function stopAllSirens(silent) {
   }, 20);
   currentMode = null;
   activeToneStateList = [];
+  resetSirenBassDuck();
   stopRumblerNow();
   stopHornRumbler();
   if (!silent) updateUI();
@@ -2740,6 +2755,7 @@ function rebuildActiveSirensFromPreset() {
       currentMode = activeSirenUnits[activeSirenUnits.length - 1].key;
       activeToneStateList = activeSirenUnits.reduce((a, u) => a.concat(u.cfgs), []);
       if (isHowlerArmed) syncRumblerToActiveState();
+      if (isHornOrManualHeld()) duckSirenBass();
     } else {
       currentMode = null;
       activeToneStateList = [];
@@ -2784,9 +2800,8 @@ function handleSirenButtonClick(key) {
 function resumeMainSirenFromScratch() {
   cleanupHornVoices();
   stopHornRumbler();
-  if (isHornSeparation) {
-    updateSeparationGate();
-  }
+  releaseSirenBass();
+  updateSeparationGate();
   updateUI();
 }
 
@@ -3324,8 +3339,8 @@ function stopAll() {
   stopActivePaPlayback();
   stopRumblerNow();
   stopManualDefenseRumbler();
+  resetSirenBassDuck();
   window.autoLightStarted = false;
-  isHowlerArmed = false;
   isSirenMasterOn = false;
   if (isTakedownActive) setTakedown(false);
   updateUI();
@@ -3375,7 +3390,7 @@ function updateUI() {
   const subTxt = document.getElementById("rumblerSubText");
   if (bh) {
     if (isHowlerArmed) {
-      const isActuallySounding = rumblerVoices.length > 0 || hornRumblerVoice;
+      const isActuallySounding = rumblerVoices.length > 0 || hornRumblerVoice || manualRumblerVoiceObj;
       bh.classList.toggle("armed", !isActuallySounding);
       bh.classList.toggle("active", !!isActuallySounding);
       if (subTxt) subTxt.innerText = isActuallySounding ? d.subPulseActive : d.subPulseArmed;
